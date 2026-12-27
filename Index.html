@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playlist Filter</title>
+<style>
+  body{font-family:sans-serif;background:#121212;color:#fff;margin:0;padding:20px;max-width:500px;margin:auto}
+  h1{font-size:22px}
+  button,input,select{width:100%;padding:14px;margin:8px 0;border-radius:10px;border:0;font-size:16px;box-sizing:border-box}
+  button{background:#1db954;color:#000;font-weight:bold}
+  input,select{background:#282828;color:#fff}
+  #status{margin-top:16px;color:#b3b3b3;white-space:pre-line}
+  label{display:block;margin-top:10px;color:#b3b3b3}
+</style>
+</head>
+<body>
+<h1>Playlist Filter</h1>
+<button id="login">Mit Spotify verbinden</button>
+
+<div id="app" style="display:none">
+  <label>Quelle</label>
+  <select id="quelle">
+    <option value="liked">Nur Lieblingssongs</option>
+    <option value="alle">Lieblingssongs + alle meine Playlists</option>
+  </select>
+
+  <label>Kategorie</label>
+  <select id="kategorie">
+    <option value="kyrillisch">Russisch / Kyrillisch</option>
+    <option value="arabisch">Arabisch</option>
+    <option value="koreanisch">Koreanisch</option>
+    <option value="japanisch">Japanisch</option>
+    <option value="griechisch">Griechisch</option>
+    <option value="eigene">Eigene Suchwörter</option>
+  </select>
+
+  <input id="woerter" placeholder="Eigene Wörter, mit Komma getrennt" style="display:none">
+  <input id="name" placeholder="Name der neuen Playlist" value="Nur Russisch">
+  <button id="los">Playlist erstellen</button>
+</div>
+<div id="status"></div>
+
+<script>
+const CLIENT_ID = "5fa3565489af4eda8ab7061c2afd74af";
+const REDIRECT_URI = "REDIRECT_URI_HIER";
+const SCOPES = "user-library-read playlist-read-private playlist-modify-private playlist-modify-public";
+
+const muster = {
+  kyrillisch: /[\u0400-\u04FF]/,
+  arabisch: /[\u0600-\u06FF]/,
+  koreanisch: /[\uAC00-\uD7AF]/,
+  japanisch: /[\u3040-\u30FF\u4E00-\u9FFF]/,
+  griechisch: /[\u0370-\u03FF]/
+};
+
+const $ = id => document.getElementById(id);
+const status = t => $("status").textContent = t;
+
+function zufall(n){
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return Array.from(a, x => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[x % 62]).join("");
+}
+async function sha256(t){
+  return crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
+}
+function b64(buf){
+  return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+
+$("login").onclick = async () => {
+  const verifier = zufall(64);
+  localStorage.setItem("verifier", verifier);
+  const challenge = b64(await sha256(verifier));
+  const p = new URLSearchParams({
+    client_id: CLIENT_ID, response_type: "code", redirect_uri: REDIRECT_URI,
+    scope: SCOPES, code_challenge_method: "S256", code_challenge: challenge
+  });
+  location.href = "https://accounts.spotify.com/authorize?" + p;
+};
+
+async function tokenHolen(code){
+  const r = await fetch("https://accounts.spotify.com/api/token", {
+    method: "POST",
+    headers: {"Content-Type": "application/x-www-form-urlencoded"},
+    body: new URLSearchParams({
+      client_id: CLIENT_ID, grant_type: "authorization_code", code,
+      redirect_uri: REDIRECT_URI, code_verifier: localStorage.getItem("verifier")
+    })
+  });
+  const j = await r.json();
+  if(j.access_token){ sessionStorage.setItem("token", j.access_token); }
+  return j.access_token;
+}
+
+async function api(pfad, opt = {}){
+  const r = await fetch("https://api.spotify.com/v1" + pfad, {
+    ...opt,
+    headers: {Authorization: "Bearer " + sessionStorage.getItem("token"), "Content-Type": "application/json"}
+  });
+  if(!r.ok) throw new Error(r.status + " " + await r.text());
+  return r.json();
+}
+
+async function alleSeiten(pfad){
+  let url = pfad, out = [];
+  while(url){
+    const j = await api(url.replace("https://api.spotify.com/v1", ""));
+    out.push(...j.items);
+    url = j.next;
+  }
+  return out;
+}
+
+$("kategorie").onchange = () => {
+  $("woerter").style.display = $("kategorie").value === "eigene" ? "block" : "none";
+};
+
+function passt(track){
+  if(!track || !track.uri || track.is_local) return false;
+  const text = track.name + " " + track.artists.map(a => a.name).join(" ") + " " + (track.album ? track.album.name : "");
+  const k = $("kategorie").value;
+  if(k === "eigene"){
+    const w = $("woerter").value.toLowerCase().split(",").map(s => s.trim()).filter(Boolean);
+    return w.some(x => text.toLowerCase().includes(x));
+  }
+  return muster[k].test(text);
+}
+
+$("los").onclick = async () => {
+  try{
+    status("Lade Lieblingssongs...");
+    const gefunden = new Map();
+    const liked = await alleSeiten("/me/tracks?limit=50");
+    liked.forEach(i => { if(passt(i.track)) gefunden.set(i.track.uri, true); });
+
+    if($("quelle").value === "alle"){
+      const lists = await alleSeiten("/me/playlists?limit=50");
+      let n = 0;
+      for(const l of lists){
+        n++;
+        status("Lese Playlist " + n + " von " + lists.length + ": " + l.name);
+        try{
+          const items = await alleSeiten("/playlists/" + l.id + "/tracks?limit=100");
+          items.forEach(i => { if(passt(i.track)) gefunden.set(i.track.uri, true); });
+        }catch(e){}
+      }
+    }
+
+    const uris = Array.from(gefunden.keys());
+    if(!uris.length){ status("Nichts gefunden."); return; }
+
+    status(uris.length + " Songs gefunden. Erstelle Playlist...");
+    const ich = await api("/me");
+    const pl = await api("/users/" + ich.id + "/playlists", {
+      method: "POST",
+      body: JSON.stringify({name: $("name").value || "Neue Playlist", public: false})
+    });
+    for(let i = 0; i < uris.length; i += 100){
+      await api("/playlists/" + pl.id + "/tracks", {
+        method: "POST", body: JSON.stringify({uris: uris.slice(i, i + 100)})
+      });
+    }
+    status("Fertig! " + uris.length + " Songs in der Playlist \"" + pl.name + "\". Schau in deine Spotify-App.");
+  }catch(e){
+    status("Fehler: " + e.message);
+  }
+};
+
+(async () => {
+  const code = new URLSearchParams(location.search).get("code");
+  if(code){
+    await tokenHolen(code);
+    history.replaceState({}, "", REDIRECT_URI);
+  }
+  if(sessionStorage.getItem("token")){
+    $("login").style.display = "none";
+    $("app").style.display = "block";
+  }
+})();
+</script>
+</body>
+</html>
