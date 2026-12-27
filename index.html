@@ -5,38 +5,50 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Playlist Filter</title>
 <style>
-  body{font-family:sans-serif;background:#121212;color:#fff;margin:0;padding:20px;max-width:500px;margin:auto}
-  h1{font-size:22px}
+  body{font-family:system-ui,sans-serif;background:#121212;color:#fff;max-width:500px;margin:auto;padding:20px}
+  h1{font-size:24px}
   button,input,select{width:100%;padding:14px;margin:8px 0;border-radius:10px;border:0;font-size:16px;box-sizing:border-box}
   button{background:#1db954;color:#000;font-weight:bold}
+  button:disabled{opacity:.5}
   input,select{background:#282828;color:#fff}
-  #status{margin-top:16px;color:#b3b3b3;white-space:pre-line}
   label{display:block;margin-top:10px;color:#b3b3b3}
+  #status{margin-top:16px;color:#b3b3b3;white-space:pre-line}
 </style>
 </head>
 <body>
 <h1>Playlist Filter</h1>
 <button id="login">Mit Spotify verbinden</button>
 
-<div id="app" style="display:none">
-  <label>Quelle</label>
+<div id="app" hidden>
+  <label for="quelle">Quelle</label>
   <select id="quelle">
     <option value="liked">Nur Lieblingssongs</option>
-    <option value="alle">Lieblingssongs + alle meine Playlists</option>
+    <option value="alle">Lieblingssongs + eigene Playlists</option>
   </select>
-
-  <label>Kategorie</label>
-  <select id="kategorie">
+  <label for="sprache">Sprache / Schrift</label>
+  <select id="sprache">
+    <option value="">Egal</option>
     <option value="kyrillisch">Russisch / Kyrillisch</option>
     <option value="arabisch">Arabisch</option>
     <option value="koreanisch">Koreanisch</option>
-    <option value="japanisch">Japanisch</option>
+    <option value="japanisch">Japanisch / Chinesisch</option>
     <option value="griechisch">Griechisch</option>
-    <option value="eigene">Eigene Suchwörter</option>
   </select>
-
-  <input id="woerter" placeholder="Eigene Wörter, mit Komma getrennt" style="display:none">
-  <input id="name" placeholder="Name der neuen Playlist" value="Nur Russisch">
+  <label for="genre">Genre</label>
+  <select id="genre"><option value="">Egal</option></select>
+  <label for="jahr">Jahrzehnt</label>
+  <select id="jahr">
+    <option value="">Egal</option>
+    <option value="1980">1980er</option>
+    <option value="1990">1990er</option>
+    <option value="2000">2000er</option>
+    <option value="2010">2010er</option>
+    <option value="2020">2020 bis 2030</option>
+  </select>
+  <label for="woerter">Suchwörter oder Künstler (optional)</label>
+  <input id="woerter" placeholder="mit Komma trennen">
+  <label for="name">Name der neuen Playlist</label>
+  <input id="name" value="Mein Filter">
   <button id="los">Playlist erstellen</button>
 </div>
 <div id="status"></div>
@@ -44,7 +56,7 @@
 <script>
 const CLIENT_ID = "5fa3565489af4eda8ab7061c2afd74af";
 const REDIRECT_URI = "https://zinomc419.github.io/Spotify-Tool/";
-const SCOPES = "user-library-read playlist-read-private playlist-modify-private playlist-modify-public";
+const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public";
 
 const muster = {
   kyrillisch: /[\u0400-\u04FF]/,
@@ -57,27 +69,20 @@ const muster = {
 const $ = id => document.getElementById(id);
 const status = t => $("status").textContent = t;
 
-function zufall(n){
-  const a = new Uint8Array(n);
-  crypto.getRandomValues(a);
-  return Array.from(a, x => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[x % 62]).join("");
-}
-async function sha256(t){
-  return crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
-}
+function zeigeLogin(){ $("login").hidden = false; $("app").hidden = true; }
+
 function b64(buf){
   return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 }
 
 $("login").onclick = async () => {
-  const verifier = zufall(64);
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(48)));
   localStorage.setItem("verifier", verifier);
-  const challenge = b64(await sha256(verifier));
-  const p = new URLSearchParams({
+  const challenge = b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  location.href = "https://accounts.spotify.com/authorize?" + new URLSearchParams({
     client_id: CLIENT_ID, response_type: "code", redirect_uri: REDIRECT_URI,
     scope: SCOPES, code_challenge_method: "S256", code_challenge: challenge
   });
-  location.href = "https://accounts.spotify.com/authorize?" + p;
 };
 
 async function tokenHolen(code){
@@ -90,82 +95,135 @@ async function tokenHolen(code){
     })
   });
   const j = await r.json();
-  if(j.access_token){ sessionStorage.setItem("token", j.access_token); }
-  return j.access_token;
+  if(j.access_token) sessionStorage.setItem("token", j.access_token);
+  else status("Anmeldung fehlgeschlagen: " + (j.error_description || j.error));
 }
 
 async function api(pfad, opt = {}){
-  const r = await fetch("https://api.spotify.com/v1" + pfad, {
+  const url = pfad.startsWith("http") ? pfad : "https://api.spotify.com/v1" + pfad;
+  const r = await fetch(url, {
     ...opt,
     headers: {Authorization: "Bearer " + sessionStorage.getItem("token"), "Content-Type": "application/json"}
   });
-  if(!r.ok) throw new Error(r.status + " " + await r.text());
+  if(r.status === 401){
+    sessionStorage.removeItem("token");
+    zeigeLogin();
+    throw new Error("Anmeldung abgelaufen, bitte neu verbinden.");
+  }
+  if(r.status === 429){
+    const warten = Number(r.headers.get("Retry-After")) || 5;
+    const versuch = opt.versuch || 0;
+    if(warten > 60 || versuch >= 5) throw new Error("Spotify bremst gerade. Später nochmal versuchen, der Fortschritt bei den Genres bleibt gespeichert.");
+    await new Promise(ok => setTimeout(ok, warten * 1000));
+    return api(pfad, {...opt, versuch: versuch + 1});
+  }
+  if(!r.ok) throw new Error(r.status + " bei " + pfad.split("?")[0] + "\n" + await r.text());
   return r.json();
 }
 
 async function alleSeiten(pfad){
   let url = pfad, out = [];
   while(url){
-    const j = await api(url.replace("https://api.spotify.com/v1", ""));
+    const j = await api(url);
     out.push(...j.items);
     url = j.next;
   }
   return out;
 }
 
-$("kategorie").onchange = () => {
-  $("woerter").style.display = $("kategorie").value === "eigene" ? "block" : "none";
+const genres = {
+  "Rock": /rock|grunge/, "Pop": /pop/, "Hip-Hop / Rap": /hip hop|rap|drill|phonk/,
+  "Elektro / Dance": /edm|house|techno|trance|electro|dance|dubstep|hardstyle|drum and bass/,
+  "Metal": /metal/, "Punk": /punk/, "R&B / Soul": /r&b|soul|funk/, "Jazz / Blues": /jazz|blues/,
+  "Klassik": /classical|orchestra/, "Schlager": /schlager/, "Country": /country/, "Reggae": /reggae|dancehall/
 };
+for(const g of [...Object.keys(genres), "Nicht kategorisierbar"]) $("genre").add(new Option(g, g));
 
-function passt(track){
-  if(!track || !track.uri || track.is_local) return false;
-  const text = track.name + " " + track.artists.map(a => a.name).join(" ") + " " + (track.album ? track.album.name : "");
-  const k = $("kategorie").value;
-  if(k === "eigene"){
-    const w = $("woerter").value.toLowerCase().split(",").map(s => s.trim()).filter(Boolean);
-    return w.some(x => text.toLowerCase().includes(x));
+let cache = {};
+try{ cache = JSON.parse(localStorage.getItem("genres")) || {}; }catch(e){}
+const merken = () => { try{ localStorage.setItem("genres", JSON.stringify(cache)); }catch(e){} };
+
+function passt(t){
+  const text = [t.name, ...t.artists.map(a => a.name), t.album ? t.album.name : ""].join(" ");
+  const s = $("sprache").value;
+  if(s && !muster[s].test(text)) return false;
+  const j = Number($("jahr").value);
+  if(j){
+    const jahr = parseInt(t.album && t.album.release_date);
+    if(!(jahr >= j && jahr <= (j === 2020 ? 2030 : j + 9))) return false;
   }
-  return muster[k].test(text);
+  const w = $("woerter").value.toLowerCase().split(",").map(x => x.trim()).filter(Boolean);
+  return !w.length || w.some(x => text.toLowerCase().includes(x));
+}
+
+async function nachGenre(tracks, wahl){
+  const ids = [...new Set(tracks.map(t => t.artists[0].id).filter(id => id && !cache[id]))];
+  try{
+    for(const [n, id] of ids.entries()){
+      status("Genres laden: Künstler " + (n + 1) + " von " + ids.length);
+      cache[id] = (await api("/artists/" + id)).genres || [];
+      if(n % 20 === 0) merken();
+      await new Promise(ok => setTimeout(ok, 200));
+    }
+  }finally{ merken(); }
+  if(tracks.length && tracks.every(t => !(cache[t.artists[0].id] || []).length))
+    throw new Error("Spotify liefert für diese Künstler keine Genres.");
+  return tracks.filter(t => {
+    const liste = (cache[t.artists[0].id] || []).join(", ");
+    if(wahl === "Nicht kategorisierbar") return !Object.values(genres).some(r => r.test(liste));
+    return genres[wahl].test(liste);
+  });
 }
 
 $("los").onclick = async () => {
+  $("los").disabled = true;
   try{
     status("Lade Lieblingssongs...");
     const gefunden = new Map();
-    const liked = await alleSeiten("/me/tracks?limit=50");
-    liked.forEach(i => { if(passt(i.track)) gefunden.set(i.track.uri, true); });
+    const nimm = t => { if(t && t.uri && !t.is_local && t.artists && t.artists.length && passt(t)) gefunden.set(t.uri, t); };
+    (await alleSeiten("/me/tracks?limit=50")).forEach(i => nimm(i.track));
+    let uebersprungen = 0;
 
     if($("quelle").value === "alle"){
-      const lists = await alleSeiten("/me/playlists?limit=50");
-      let n = 0;
-      for(const l of lists){
-        n++;
-        status("Lese Playlist " + n + " von " + lists.length + ": " + l.name);
+      const ich = await api("/me");
+      const listen = (await alleSeiten("/me/playlists?limit=50"))
+        .filter(l => l && (l.owner.id === ich.id || l.collaborative));
+      for(const [n, l] of listen.entries()){
+        status("Playlist " + (n + 1) + " von " + listen.length + ": " + l.name);
         try{
-          const items = await alleSeiten("/playlists/" + l.id + "/tracks?limit=100");
-          items.forEach(i => { if(passt(i.track)) gefunden.set(i.track.uri, true); });
-        }catch(e){}
+          (await alleSeiten("/playlists/" + l.id + "/items?limit=50"))
+            .forEach(i => nimm(i.item || i.track));
+        }catch(e){ uebersprungen++; }
       }
     }
 
-    const uris = Array.from(gefunden.keys());
+    let treffer = [...gefunden.values()];
+    if($("genre").value) treffer = await nachGenre(treffer, $("genre").value);
+    const uris = treffer.map(t => t.uri);
     if(!uris.length){ status("Nichts gefunden."); return; }
 
     status(uris.length + " Songs gefunden. Erstelle Playlist...");
-    const ich = await api("/me");
-    const pl = await api("/users/" + ich.id + "/playlists", {
+    const pl = await api("/me/playlists", {
       method: "POST",
       body: JSON.stringify({name: $("name").value || "Neue Playlist", public: false})
     });
     for(let i = 0; i < uris.length; i += 100){
-      await api("/playlists/" + pl.id + "/tracks", {
+      await api("/playlists/" + pl.id + "/items", {
         method: "POST", body: JSON.stringify({uris: uris.slice(i, i + 100)})
       });
     }
-    status("Fertig! " + uris.length + " Songs in der Playlist \"" + pl.name + "\". Schau in deine Spotify-App.");
+    status("Fertig! " + uris.length + " Songs in „" + pl.name + "“." +
+      (uebersprungen ? "\n" + uebersprungen + " Playlists konnten nicht gelesen werden." : ""));
   }catch(e){
     status("Fehler: " + e.message);
+  }finally{
+    $("los").disabled = false;
   }
+};
+
+for(const id of ["sprache","genre","jahr"]) $(id).onchange = () => {
+  $("name").value = ["sprache","genre","jahr"].filter(x => $(x).value)
+    .map(x => $(x).selectedOptions[0].text).join(" ") || "Mein Filter";
 };
 
 (async () => {
@@ -175,8 +233,8 @@ $("los").onclick = async () => {
     history.replaceState({}, "", REDIRECT_URI);
   }
   if(sessionStorage.getItem("token")){
-    $("login").style.display = "none";
-    $("app").style.display = "block";
+    $("login").hidden = true;
+    $("app").hidden = false;
   }
 })();
 </script>
